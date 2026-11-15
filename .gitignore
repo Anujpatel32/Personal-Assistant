@@ -17,6 +17,7 @@ llama_env_old/
 
 # ===== User Data & Local State =====
 # API keys, personal memory, chat logs — never commit these
+*.db
 memory.json
 tasks.json
 chat_history.json

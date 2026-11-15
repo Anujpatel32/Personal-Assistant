@@ -433,6 +433,17 @@ def close_app_by_name(app_name: str) -> str:
 
 # ═══════════════════════════════════════════════════════════
 
+def _launch_path(path: str):
+    """Safely launch a file, folder, or shortcut using Windows shell."""
+    try:
+        os.startfile(path)
+    except Exception:
+        try:
+            import subprocess
+            subprocess.Popen(['explorer', path])
+        except Exception as e:
+            print(f"[PC CONTROL] Failed to launch path '{path}': {e}")
+
 def open_system_or_named_folder(folder_name: str) -> str:
     """Open standard system folder or search and open a named folder in Windows Explorer."""
     try:
@@ -463,10 +474,40 @@ def open_system_or_named_folder(folder_name: str) -> str:
         if clean_name in system_folders:
             target_path = system_folders[clean_name]
             if os.path.exists(target_path):
-                os.startfile(target_path)
+                _launch_path(target_path)
                 return f"Opening your {clean_name.capitalize()} folder."
 
-        # Search for folder across user locations
+        # Search desktop folders first (fastest and most likely location for user folders like P Space)
+        desktop_dir = get_desktop_path()
+        clean_target = re.sub(r'[^a-zA-Z0-9\s]', ' ', clean_name).lower().strip()
+        query_words = clean_target.split()
+        if not query_words:
+            return "Please specify a folder name to open."
+
+        if os.path.exists(desktop_dir):
+            try:
+                top_dirs = [d for d in os.listdir(desktop_dir) if os.path.isdir(os.path.join(desktop_dir, d)) and not d.startswith('.')]
+                # 1. Exact or word-subset match
+                for d in top_dirs:
+                    d_clean = re.sub(r'[^a-zA-Z0-9\s]', ' ', d).lower().strip()
+                    if d_clean == clean_target or all(word in d_clean for word in query_words):
+                        found_path = os.path.join(desktop_dir, d)
+                        _launch_path(found_path)
+                        return f"Opening folder '{d}' in File Explorer."
+                # 2. Fuzzy / phonetic close match (e.g. 'b space' -> 'P Space')
+                import difflib
+                matches = difflib.get_close_matches(clean_target, [d.lower() for d in top_dirs], n=1, cutoff=0.65)
+                if matches:
+                    matched_lower = matches[0]
+                    for d in top_dirs:
+                        if d.lower() == matched_lower:
+                            found_path = os.path.join(desktop_dir, d)
+                            _launch_path(found_path)
+                            return f"Opening folder '{d}' in File Explorer."
+            except Exception as e:
+                print(f"[PC CONTROL] Desktop folder scan error: {e}")
+
+        # Search across other common user locations
         scan_paths = [
             get_desktop_path(),
             os.path.join(user_home, "Downloads"),
@@ -477,11 +518,6 @@ def open_system_or_named_folder(folder_name: str) -> str:
             user_home
         ]
         
-        clean_target = re.sub(r'[^a-zA-Z0-9\s]', ' ', clean_name).lower()
-        query_words = clean_target.split()
-        if not query_words:
-            return "Please specify a folder name to open."
-            
         for base_dir in scan_paths:
             if not os.path.exists(base_dir):
                 continue
@@ -489,12 +525,12 @@ def open_system_or_named_folder(folder_name: str) -> str:
                 dirs[:] = [d for d in dirs if not d.startswith('.') and d.lower() not in {"appdata", "node_modules", "venv", "llama_env"}]
                 for d in dirs:
                     d_clean = re.sub(r'[^a-zA-Z0-9\s]', ' ', d).lower()
-                    if all(word in d_clean for word in query_words):
+                    if all(word in d_clean for word in query_words) or clean_target in d_clean:
                         found_path = os.path.join(root, d)
-                        os.startfile(found_path)
+                        _launch_path(found_path)
                         return f"Opening folder '{d}' in File Explorer."
                 rel_depth = len(os.path.relpath(root, base_dir).split(os.sep))
-                if rel_depth >= 3:
+                if rel_depth >= 2:
                     dirs.clear()
 
         return f"I couldn't find a folder named '{folder_name}' on your PC."
@@ -532,18 +568,170 @@ def open_named_file(file_name: str) -> str:
                 dirs[:] = [d for d in dirs if not d.startswith('.') and d.lower() not in {"appdata", "node_modules", "venv", "llama_env"}]
                 for file in files:
                     file_clean = re.sub(r'[^a-zA-Z0-9\s]', ' ', file).lower()
-                    if all(word in file_clean for word in query_words):
+                    if all(word in file_clean for word in query_words) or clean_query in file_clean:
                         found_path = os.path.join(root, file)
-                        os.startfile(found_path)
+                        _launch_path(found_path)
                         return f"Opening file '{file}'."
                 rel_depth = len(os.path.relpath(root, base_dir).split(os.sep))
-                if rel_depth >= 3:
+                if rel_depth >= 2:
                     dirs.clear()
 
         return f"I couldn't find a file matching '{file_name}' on your PC."
     except Exception as e:
         print(f"[PC CONTROL] open_named_file error: {e}")
         return f"I ran into an issue opening the file '{file_name}'."
+
+
+def open_anything(target: str) -> str:
+    """
+    Intelligently opens an app, website, system folder, named folder, shortcut, or file matching target.
+    If nothing matches or exists, accurately reports that it couldn't be found instead of falsely claiming success.
+    """
+    if not target or not target.strip():
+        return "Please specify what you would like to open, Boss."
+
+    raw_clean = target.strip()
+    clean_target = re.sub(r'^(?:the|my|a|an)\s+', '', raw_clean.lower()).strip()
+
+    # Generic words that should not trigger blind open
+    if clean_target in {"it", "this", "app", "window", "file", "folder", "something", "anything"}:
+        return "Please specify the name of the app, folder, or file you want to open, Boss."
+
+    # 1. Dashboard
+    if clean_target in {"dashboard", "meow dashboard", "assistant dashboard", "your dashboard", "meao dashboard"}:
+        import webbrowser
+        import threading
+        url = "http://127.0.0.1:5005"
+        threading.Thread(target=webbrowser.open_new_tab, args=(url,), daemon=True).start()
+        return "Opening your Meow Assistant dashboard in a new browser tab, Boss."
+
+    # 2. Known Web Services / URLs
+    web_services = {
+        "youtube": "https://www.youtube.com",
+        "google": "https://www.google.com",
+        "github": "https://github.com",
+        "chatgpt": "https://chatgpt.com",
+        "claude": "https://claude.ai",
+        "gmail": "https://mail.google.com",
+        "whatsapp web": "https://web.whatsapp.com",
+        "netflix": "https://www.netflix.com",
+        "reddit": "https://www.reddit.com",
+        "twitter": "https://twitter.com",
+        "facebook": "https://www.facebook.com",
+        "instagram": "https://www.instagram.com",
+        "linkedin": "https://www.linkedin.com",
+    }
+    for site_key, site_url in web_services.items():
+        if clean_target == site_key or clean_target == f"{site_key} website":
+            import webbrowser
+            import threading
+            threading.Thread(target=webbrowser.open_new_tab, args=(site_url,), daemon=True).start()
+            return f"Opening {site_key.title()} in your browser, Boss."
+
+    # 3. Built-in Applications & Direct Protocols
+    if clean_target in {"chrome", "google chrome", "browser"}:
+        return open_chrome()
+    if clean_target in {"vs code", "vscode", "visual studio code", "code editor"}:
+        return open_vscode()
+    if clean_target in {"terminal", "cmd", "command prompt"}:
+        os.system("start cmd")
+        return "Opening Command Prompt, Boss."
+    if clean_target in {"powershell"}:
+        os.system("start powershell")
+        return "Opening PowerShell, Boss."
+    if clean_target in {"notepad", "text editor"}:
+        os.system("start notepad")
+        return "Opening Notepad, Boss."
+    if clean_target in {"calculator", "calc"}:
+        try:
+            os.startfile("calculator:")
+            return "Opening Calculator, Boss."
+        except Exception:
+            os.system("start calc")
+            return "Opening Calculator, Boss."
+    if clean_target in {"settings", "windows settings"}:
+        try:
+            os.startfile("ms-settings:")
+            return "Opening Windows Settings, Boss."
+        except Exception:
+            pass
+    if clean_target in {"spotify"}:
+        try:
+            os.startfile("spotify:")
+            return "Opening Spotify, Boss."
+        except Exception:
+            pass
+    if clean_target in {"whatsapp"}:
+        try:
+            os.startfile("whatsapp:")
+            return "Opening WhatsApp, Boss."
+        except Exception:
+            pass
+
+    # 4. Standard System Folders
+    sys_folders = {
+        "downloads": "Downloads", "download": "Downloads",
+        "documents": "Documents", "document": "Documents",
+        "desktop": None,
+        "pictures": "Pictures", "photos": "Pictures", "images": "Pictures",
+        "videos": "Videos", "movies": "Videos",
+        "music": "Music", "songs": "Music",
+        "c drive": "C:\\", "c:": "C:\\"
+    }
+    pure_target = re.sub(r'\s+folder$', '', clean_target).strip()
+    if pure_target in sys_folders:
+        return open_system_or_named_folder(pure_target)
+
+    # 5. Desktop Shortcuts (.lnk)
+    desktop_dir = get_desktop_path()
+    if os.path.exists(desktop_dir):
+        try:
+            desktop_files = os.listdir(desktop_dir)
+            for f in desktop_files:
+                if f.lower().endswith(".lnk"):
+                    f_base = f[:-4].lower()
+                    if clean_target == f_base or clean_target in f_base:
+                        _launch_path(os.path.join(desktop_dir, f))
+                        return f"Opening {f[:-4]}, Boss."
+        except Exception as e:
+            print(f"[PC CONTROL] Desktop shortcut scan error: {e}")
+
+    # 6. Named Folders (searches Desktop, OneDrive Desktop, Documents, Downloads)
+    folder_resp = open_system_or_named_folder(pure_target)
+    if folder_resp and "Opening" in folder_resp:
+        return folder_resp
+
+    # 7. Named Files
+    pure_file = re.sub(r'\s+file$', '', clean_target).strip()
+    file_resp = open_named_file(pure_file)
+    if file_resp and "Opening" in file_resp:
+        return file_resp
+
+    # 8. Installed Windows Applications via AppOpener (validated against actual indexed apps)
+    try:
+        from AppOpener import features, open as app_open
+        data_path = os.path.join(features.main_path, "data.json")
+        if os.path.exists(data_path):
+            import json
+            with open(data_path, "r", encoding="utf-8") as af:
+                app_data = json.load(af)
+
+            # Only open if clean_target is an actual app key in AppOpener
+            if clean_target in app_data:
+                app_open(clean_target, match_closest=False, throw_error=False)
+                return f"Opening {clean_target.title()}, Boss."
+
+            import difflib
+            matches = difflib.get_close_matches(clean_target, app_data.keys(), n=1, cutoff=0.85)
+            if matches:
+                matched_app = matches[0]
+                app_open(matched_app, match_closest=True, throw_error=False)
+                return f"Opening {matched_app.title()}, Boss."
+    except Exception as e:
+        print(f"[PC CONTROL] AppOpener lookup error: {e}")
+
+    # 9. Not found anywhere — truthfully report that nothing was found!
+    return f"I couldn't find an application, folder, or file named '{target}' on your PC."
 
 def delete_named_folder(folder_name: str) -> str:
     """Find a folder/project matching folder_name and move it to the Windows Recycle Bin or delete it."""
@@ -1105,6 +1293,19 @@ def handle_pc_command(command):
         _skip_file = {"explorer", "chrome", "vscode", "antigravity", "spotify", "window", "tab"}
         if file_target and file_target not in _skip_file:
             return open_named_file(file_target)
+
+    # 6e. General Open / Launch / Start command (apps, folders, files, websites)
+    general_open_match = re.search(r"^(?:open|launch|start)\s+(.+)", cmd_clean)
+    if general_open_match:
+        open_tgt = general_open_match.group(1).strip()
+        _not_general = {
+            "typing", "dictation", "writing", "recording",
+            "in full screen", "full screen", "fullscreen",
+            "music", "playing", "listening", "gesture control",
+            "camera", "webcam", "vision"
+        }
+        if not any(open_tgt.startswith(p) for p in _not_general):
+            return open_anything(open_tgt)
 
     # 7. File Search
     search_match = re.search(r"(?:find|search)\s+file\s+([a-zA-Z0-9_\-\s\.]+)", cmd_clean)

@@ -1101,25 +1101,10 @@ class VoiceAssistantThread(QThread):
             return f"Searching news about {topic}."
 
         if command.strip().startswith("open "):
-            app_name = command.strip()[5:].strip().lower()
+            target_name = command.strip()[5:].strip()
             _generic_skip = {"dashboard", "folder", "file", "it", "this", "app", "window"}
-            if app_name and app_name not in _generic_skip:
-                try:
-                    from AppOpener import open as app_open
-                    app_open(app_name, match_closest=False, throw_error=True)
-                    return f"Opening {app_name}."
-                except Exception:
-                    fallback_protocols = {
-                        "whatsapp": "whatsapp:",
-                        "spotify": "spotify:",
-                        "settings": "ms-settings:",
-                        "calculator": "calculator:",
-                        "mail": "outlookmail:"
-                    }
-                    for key, protocol in fallback_protocols.items():
-                        if key == app_name or key in app_name.split():
-                            os.startfile(protocol)
-                            return f"Opening {app_name}."
+            if target_name.lower() and target_name.lower() not in _generic_skip:
+                return pc_control.open_anything(target_name)
 
         # Handle memory commands
         mem_response = memory_manager.handle_memory_commands(command)
